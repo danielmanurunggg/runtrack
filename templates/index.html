@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RunTrack</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<style>
+:root{--bg:#fff;--fg:#1b1b1f;--mut:#6b6b76;--line:#e8e8ee;--card:#f6f6f9;--acc:#fc4c02;--acc2:#ffe9e0}
+@media(prefers-color-scheme:dark){:root{--bg:#121214;--fg:#f2f2f5;--mut:#9a9aa6;--line:#2a2a30;--card:#1c1c20;--acc2:#3a1d10}}
+*{box-sizing:border-box}body{margin:0;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+main{max-width:640px;margin:0 auto;padding:16px}h1{font-size:1.5rem;margin:.2em 0 .6em}
+.card{background:var(--card);border-radius:16px;padding:14px;margin-bottom:12px}
+input,select,textarea,button{font:inherit;color:inherit}
+input,select,textarea{width:100%;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);margin-bottom:10px}
+button{border:0;border-radius:12px;padding:12px 16px;background:var(--acc);color:#fff;font-weight:700;cursor:pointer}
+button.sec{background:var(--card);color:var(--fg);border:1px solid var(--line)}button.big{width:100%;padding:18px;font-size:1.1rem}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav a{flex:1;text-align:center;padding:12px 0;color:var(--mut);text-decoration:none;font-size:.85rem}nav a.on{color:var(--acc);font-weight:700}
+nav a.rec{color:var(--acc);font-weight:800}
+.map{height:240px;border-radius:16px;margin-bottom:12px}.map.tall{height:46vh}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.stat{background:var(--card);border-radius:14px;padding:12px}.stat b{display:block;font-size:2rem;line-height:1.1;font-variant-numeric:tabular-nums}.stat span{color:var(--mut);font-size:.8rem}
+.stat.hero b{font-size:3.2rem;color:var(--acc)}
+.row{display:flex;gap:8px}.row>*{flex:1}.meta{color:var(--mut);font-size:.85rem}
+.badge{font-size:.75rem;padding:2px 8px;border-radius:99px;background:var(--acc2);color:var(--acc);font-weight:700}
+.err{color:#d11;margin:0 0 10px}a.link{color:var(--acc);cursor:pointer}
+@media(prefers-reduced-motion:no-preference){.pulse{animation:p 1.4s infinite}@keyframes p{50%{opacity:.5}}}
+</style></head><body><main id="app"></main><nav id="nav" hidden></nav>
+<script>
+const $=s=>document.querySelector(s), app=$('#app');
+let me=null, rec=null, map=null;
+const api=async(u,o={})=>{const r=await fetch('/api'+u,{headers:{'Content-Type':'application/json'},...o,body:o.body?JSON.stringify(o.body):undefined});
+  const d=await r.json().catch(()=>({}));if(r.status===401&&me){me=null;go('#/login')}if(!r.ok)throw new Error(d.error||'Terjadi kesalahan');return d};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtT=s=>{s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60,p=n=>String(n).padStart(2,'0');return(h?h+':'+p(m):m)+':'+p(x)};
+const fmtP=p=>p>0&&isFinite(p)?Math.floor(p)+':'+String(Math.round(p%1*60)).padStart(2,'0'):'--:--';
+const km=m=>(m/1000).toFixed(2);
+const go=h=>{location.hash=h};
+const hav=(a,b)=>{const R=6371000,t=Math.PI/180,dl=(b[0]-a[0])*t,dn=(b[1]-a[1])*t,x=Math.sin(dl/2)**2+Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x))};
+function tile(m){L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(m)}
+function drawRoute(el,pts,cls=''){const d=document.getElementById(el);if(!d)return;const m=L.map(d,{zoomControl:false,attributionControl:true}).setView([-6.2,106.8],12);tile(m);
+  const ll=pts.map(p=>[+p[0],+p[1]]);if(ll.length){const l=L.polyline(ll,{color:'#fc4c02',weight:5}).addTo(m);L.circleMarker(ll[0],{radius:6,color:'#2a2'}).addTo(m);L.circleMarker(ll.at(-1),{radius:6,color:'#d11'}).addTo(m);m.fitBounds(l.getBounds(),{padding:[20,20]})}return m}
+
+function nav(){const n=$('#nav'),h=location.hash,t=[['#/feed','Komunitas'],['#/record','Record','rec'],['#/history','Riwayat']];
+  n.hidden=!me;n.innerHTML=t.map(([u,l,c])=>`<a href="${u}" class="${c||''} ${h.startsWith(u)?'on':''}">${l}</a>`).join('')+`<a href="#" onclick="logout();return false">Keluar</a>`}
+async function logout(){await api('/logout',{method:'POST'});me=null;go('#/login')}
+
+// ---------- Views ----------
+function login(){let reg=false;const draw=()=>{app.innerHTML=`<h1>RunTrack</h1><div class="card"><form id="f">
+ ${reg?'<input name="full_name" placeholder="Nama lengkap" autocomplete="name"><input name="email" type="email" placeholder="Email" autocomplete="email">':''}
+ <input name="username" placeholder="${reg?'Username':'Username atau email'}" autocomplete="username" required>
+ <input name="password" type="password" placeholder="Password (min. 8 karakter)" autocomplete="${reg?'new-password':'current-password'}" required>
+ <p class="err" id="e"></p><button class="big">${reg?'Buat akun':'Masuk'}</button></form>
+ <p class="meta">${reg?'Sudah punya akun?':'Belum punya akun?'} <a class="link" id="t">${reg?'Masuk':'Daftar'}</a></p></div>`;
+ $('#t').onclick=()=>{reg=!reg;draw()};
+ $('#f').onsubmit=async e=>{e.preventDefault();try{me=await api(reg?'/register':'/login',{method:'POST',body:Object.fromEntries(new FormData(e.target))});go('#/record')}catch(x){$('#e').textContent=x.message}}};draw()}
+
+function record(){
+ app.innerHTML=`<div id="m" class="map tall"></div><div class="stats"><div class="stat hero"><b id="d">0.00</b><span>km</span></div><div class="stat"><b id="t">0:00</b><span>waktu</span></div>
+ <div class="stat"><b id="p">--:--</b><span>pace saat ini /km</span></div><div class="stat"><b id="ap">--:--</b><span>pace rata-rata /km</span></div></div>
+ <p class="meta" id="st">Mencari sinyal GPS…</p><div id="ctl"></div>`;
+ map=L.map('m',{zoomControl:false}).setView([-6.2,106.8],15);tile(map);
+ if(!rec||rec.done)rec={pts:[],dist:0,moving:0,max:0,gain:0,state:'idle',last:null,line:L.polyline([],{color:'#fc4c02',weight:5}).addTo(map),startedAt:null,recent:[]};
+ else{rec.line=L.polyline(rec.pts.map(p=>[p[0],p[1]]),{color:'#fc4c02',weight:5}).addTo(map)}
+ rec.line.addTo(map);ctl();tick();
+ navigator.geolocation?.getCurrentPosition(p=>{map.setView([p.coords.latitude,p.coords.longitude],16);$('#st').textContent='GPS siap'},
+   ()=>$('#st').textContent='GPS tidak tersedia. Aktifkan izin lokasi di browser.',{enableHighAccuracy:true});
+}
+function ctl(){const c=$('#ctl');if(!c)return;const s=rec.state;
+ c.innerHTML=s==='idle'?'<button class="big" id="b1">Mulai lari</button>':s==='run'?'<button class="big" id="b2">Jeda</button>'
+ :`<div class="row"><button id="b3">Lanjut</button><button id="b4">Selesai</button></div><button class="sec big" id="b5" style="margin-top:8px">Buang</button>`;
+ const on=(i,f)=>{const e=$(i);if(e)e.onclick=f};
+ on('#b1',start);on('#b2',()=>{rec.state='pause';rec.last=null;ctl()});on('#b3',()=>{rec.state='run';ctl()});
+ on('#b4',finish);on('#b5',()=>{if(confirm('Buang aktivitas ini?')){stop();rec=null;go('#/feed')}})}
+async function start(){if(!navigator.geolocation)return alert('Browser tidak mendukung GPS');
+ rec.state='run';rec.startedAt=new Date();rec.tickAt=Date.now();ctl();
+ try{rec.wl=await navigator.wakeLock?.request('screen')}catch{}
+ rec.watch=navigator.geolocation.watchPosition(onPos,e=>{$('#st')&&($('#st').textContent=e.code===1?'Izin lokasi ditolak':'Sinyal GPS hilang, mencoba lagi…')},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+ rec.timer=setInterval(()=>{if(rec.state==='run'){rec.moving+=(Date.now()-rec.tickAt)/1000}rec.tickAt=Date.now();tick()},1000)}
+document.addEventListener('visibilitychange',async()=>{if(!document.hidden&&rec?.state==='run'&&rec.wl?.released){try{rec.wl=await navigator.wakeLock.request('screen')}catch{}}});
+function onPos(p){const c=p.coords;if(rec.state!=='run'||c.accuracy>30)return;const pt=[c.latitude,c.longitude,c.altitude,new Date(p.timestamp).toISOString()];
+ if(rec.last){const d=hav(rec.last,pt);if(d<3||d>100)return;rec.dist+=d;if(pt[2]!=null&&rec.last[2]!=null&&pt[2]>rec.last[2])rec.gain+=pt[2]-rec.last[2];
+  const dt=(p.timestamp-rec.lastTs)/1000;if(dt>0){rec.max=Math.max(rec.max,Math.min(d/dt,12));rec.recent.push([p.timestamp,rec.dist]);rec.recent=rec.recent.filter(r=>p.timestamp-r[0]<30000)}}
+ rec.last=pt;rec.lastTs=p.timestamp;rec.pts.push(pt);rec.line.addLatLng([pt[0],pt[1]]);map?.panTo([pt[0],pt[1]]);$('#st')&&($('#st').textContent='Merekam…');tick()}
+function tick(){if(!$('#d'))return;$('#d').textContent=km(rec.dist);$('#t').textContent=fmtT(rec.moving);
+ $('#ap').textContent=fmtP(rec.dist>10?rec.moving/60/(rec.dist/1000):0);
+ const r=rec.recent;let cp=0;if(r.length>1){const dd=r.at(-1)[1]-r[0][1],ds=(r.at(-1)[0]-r[0][0])/1000;if(dd>5)cp=ds/60/(dd/1000)}$('#p').textContent=fmtP(cp)}
+function stop(){if(!rec)return;clearInterval(rec.timer);if(rec.watch!=null)navigator.geolocation.clearWatch(rec.watch);rec.wl?.release?.()}
+function finish(){if(rec.moving<5||rec.dist<10){if(!confirm('Data sangat sedikit. Tetap selesai?'))return}stop();rec.done=true;rec.end=new Date();go('#/summary')}
+
+function summary(){if(!rec||!rec.done)return go('#/record');const ap=rec.dist>10?rec.moving/60/(rec.dist/1000):0;
+ app.innerHTML=`<h1>Ringkasan</h1><div id="m" class="map"></div><div class="stats"><div class="stat hero"><b>${km(rec.dist)}</b><span>km</span></div><div class="stat"><b>${fmtT(rec.moving)}</b><span>waktu bergerak</span></div>
+ <div class="stat"><b>${fmtP(ap)}</b><span>pace rata-rata /km</span></div><div class="stat"><b>${(rec.max*3.6).toFixed(1)}</b><span>kecepatan maks km/jam</span></div></div>
+ <div class="card"><input id="ti" placeholder="Judul aktivitas" value="Lari ${new Date().getHours()<11?'pagi':new Date().getHours()<16?'siang':'sore'}">
+ <textarea id="de" rows="2" placeholder="Catatan (opsional)"></textarea>
+ <select id="ty"><option>Outdoor Run</option><option>Treadmill</option><option>Walking</option></select>
+ <select id="vi"><option value="public">Publik: tampil di Komunitas</option><option value="private">Pribadi: hanya saya</option></select>
+ <p class="err" id="e"></p><button class="big" id="sv">Simpan aktivitas</button></div>`;
+ drawRoute('m',rec.pts);
+ $('#sv').onclick=async()=>{$('#sv').disabled=true;const step=Math.ceil(rec.pts.length/1500)||1;
+  try{const a=await api('/activities',{method:'POST',body:{title:$('#ti').value,description:$('#de').value,activity_type:$('#ty').value,visibility:$('#vi').value,
+   distance_meters:rec.dist,duration_seconds:Math.max(1,Math.round(rec.moving)),max_speed:rec.max,elevation_gain:rec.gain,start_time:rec.startedAt.toISOString(),end_time:rec.end.toISOString(),
+   points:rec.pts.filter((_,i)=>i%step===0)}});rec=null;go('#/activity/'+a.activity_id)}catch(x){$('#e').textContent=x.message;$('#sv').disabled=false}}}
+
+const card=a=>`<div class="card"><div class="meta">${a.user?esc(a.user.username)+' · ':''}${esc(a.activity_date)} <span class="badge">${a.visibility==='public'?'Publik':'Pribadi'}</span></div>
+ <h3 style="margin:.2em 0"><a class="link" href="#/activity/${a.activity_id}">${esc(a.title)}</a></h3>
+ <div class="row meta"><span><b>${km(a.distance_meters)}</b> km</span><span><b>${fmtT(a.duration_seconds)}</b></span><span><b>${fmtP(+a.average_pace)}</b> /km</span></div></div>`;
+
+async function list(path,withFilters){let pg=1,q='',vis='',sort='new';const items=document.createElement('div');
+ app.innerHTML=`<h1>${withFilters?'Riwayat':'Komunitas'}</h1>${withFilters?`<div class="row"><input id="q" placeholder="Cari judul"><select id="v"><option value="">Semua</option><option value="public">Publik</option><option value="private">Pribadi</option></select><select id="s"><option value="new">Terbaru</option><option value="old">Terlama</option></select></div>`:''}<div id="l"></div><button class="sec big" id="more" hidden>Muat lagi</button>`;
+ const load=async reset=>{if(reset){pg=1;$('#l').innerHTML=''}
+  const d=await api(`${path}?page=${pg}&q=${encodeURIComponent(q)}&visibility=${vis}&sort=${sort}`);
+  $('#l').insertAdjacentHTML('beforeend',d.items.map(card).join('')||(pg===1?`<p class="meta">Belum ada aktivitas. <a class="link" href="#/record">Mulai lari</a></p>`:''));$('#more').hidden=!d.has_more};
+ if(withFilters){let t;$('#q').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value;load(true)},300)};$('#v').onchange=e=>{vis=e.target.value;load(true)};$('#s').onchange=e=>{sort=e.target.value;load(true)}}
+ $('#more').onclick=()=>{pg++;load()};load(true)}
+
+async function detail(id){app.innerHTML='<p class="meta">Memuat…</p>';
+ try{const a=await api('/activities/'+id),own=me&&a.owner_id===me.user_id;
+  app.innerHTML=`<h1>${esc(a.title)}</h1><p class="meta">${a.user?esc(a.user.username)+' · ':''}${esc(a.activity_date)} · ${esc(a.activity_type)}</p><div id="m" class="map tall"></div>
+  <div class="stats"><div class="stat hero"><b>${km(a.distance_meters)}</b><span>km</span></div><div class="stat"><b>${fmtT(a.duration_seconds)}</b><span>durasi</span></div>
+  <div class="stat"><b>${fmtP(+a.average_pace)}</b><span>pace /km</span></div><div class="stat"><b>${Math.round(a.elevation_gain)}</b><span>m elevasi</span></div></div>
+  ${a.description?`<div class="card">${esc(a.description)}</div>`:''}
+  ${own?`<div class="row"><button class="sec" id="tg">Jadikan ${a.visibility==='public'?'pribadi':'publik'}</button><button class="sec" id="dl">Hapus</button></div>`:''}`;
+  drawRoute('m',a.points);
+  if(own){$('#tg').onclick=async()=>{await api('/activities/'+id,{method:'PATCH',body:{visibility:a.visibility==='public'?'private':'public'}});detail(id)};
+   $('#dl').onclick=async()=>{if(confirm('Hapus aktivitas ini?')){await api('/activities/'+id,{method:'DELETE'});go('#/history')}}}
+ }catch(x){app.innerHTML=`<h1>Tidak ditemukan</h1><p class="meta">${esc(x.message)}</p>`}}
+
+async function route(){nav();const h=location.hash||'#/feed';
+ if(me===null&&!window._chk){window._chk=1;try{me=await api('/me')}catch{me=null}}
+ if(!me&&h!=='#/login')return go('#/login');if(me&&h==='#/login')return go('#/feed');
+ if(h!=='#/record'&&map){map.remove();map=null}
+ if(h==='#/login')login();else if(h==='#/record')record();else if(h==='#/summary')summary();
+ else if(h==='#/history')list('/activities',true);else if(h.startsWith('#/activity/'))detail(h.split('/')[2]);else list('/feed',false);nav()}
+addEventListener('hashchange',route);
+window.addEventListener('beforeunload',e=>{if(rec&&rec.state!=='idle'&&!rec.saved){e.preventDefault();e.returnValue=''}});
+route();
+</script></body></html>
